@@ -485,10 +485,19 @@ function buildCharactersDrawerList(stageChars) {
             { name: 'Fiona McAllister', status: 'Private Chat', action: 'talk_fiona', image: 'ep1/fiona.png' },
             { name: 'Pauline Thompson', status: 'Private Chat', action: 'talk_pauline', image: 'ep1/pauline.png' }
         ];
-    return (privateCharacters.length > 1
+    // EP3 start has only Nina. Without a public row, "Hold on, Nina" opens a
+    // private thread and Who's here has no way back to the location choice.
+    const publicRow = privateCharacters.length > 1
         ? [{ name: 'Everyone', status: 'Public Chat', action: 'mode_public', image: null }]
-        : []
-    ).concat(privateCharacters);
+        : (stageNum === 3 && privateCharacters.length === 1
+            ? [{
+                name: 'With Nina',
+                status: 'Choose where to go',
+                action: 'mode_public',
+                image: privateCharacters[0].image,
+            }]
+            : []);
+    return publicRow.concat(privateCharacters);
 }
 
 // Populate characters drawer (uses current episode's characters from API when available)
@@ -563,6 +572,11 @@ function populateCharactersDrawer() {
         charactersList.appendChild(item);
     });
 
+    if (currentCharacter && (currentCharacter.key || currentCharacter.name)) {
+        setActiveCharacterDrawerItem(currentCharacter.name, currentCharacter.key);
+    } else {
+        setActiveCharacterDrawerItem(null);
+    }
     updatePrivateModeControls();
 }
 
@@ -680,17 +694,15 @@ function updatePrivateModeControls() {
     const activeDrawerNameRaw = (
         activeDrawer?.querySelector('.name')?.textContent || ''
     ).trim();
-    const activeDrawerName = activeDrawerNameRaw.toLowerCase();
-    const isPublicDrawerActive = Boolean(activeDrawer?.classList.contains('chat-target-public'));
     const activeCharacterNameRaw = (currentCharacter?.name || '').trim();
     const activeCharacterName = activeCharacterNameRaw.toLowerCase();
-    const isPrivateModeActive = Boolean(
-        activeCharacterName &&
-        !isPublicDrawerActive &&
-        activeDrawerName &&
-        activeDrawerName === activeCharacterName
-    );
     const stageCharacters = Array.isArray(window.currentStageCharacters) ? window.currentStageCharacters : [];
+    const currentStageForMode = Number(window.currentStageNumber || 1);
+    // Private chrome follows the selected character, not the drawer highlight.
+    // Rebuilding "Who's here" drops .active, and EP3's Nina-only hub then hid
+    // the back button while the private thread stayed on screen.
+    const singleSpeakerIsPublic = currentStageForMode === 4 && stageCharacters.length <= 1;
+    const isPrivateModeActive = Boolean(activeCharacterName) && !singleSpeakerIsPublic;
     const privateCharacterLabel = activeCharacterNameRaw || activeDrawerNameRaw;
     const ep2WitnessKey = getEp2ScriptedWitnessKey();
     const ep2Witness = ep2WitnessKey
@@ -728,6 +740,11 @@ function updatePrivateModeControls() {
 
     privateModeControls.style.display = isPrivateModeActive && isInputVisible ? 'flex' : 'none';
     if (backToCommonDialogueBtn) {
+        const backLabel = currentStage === 3 && !ep2Witness
+            ? 'Back to choosing where to go'
+            : 'Back to group chat';
+        backToCommonDialogueBtn.title = backLabel;
+        backToCommonDialogueBtn.setAttribute('aria-label', backLabel);
         backToCommonDialogueBtn.classList.toggle('is-private', isPrivateModeActive);
         backToCommonDialogueBtn.style.display = isEp4HubNavigation ? 'none' : '';
     }

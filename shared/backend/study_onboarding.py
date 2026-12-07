@@ -2,7 +2,9 @@
 Study onboarding: questionnaire validation, CEFR band, arm assignment.
 
 Experimental arm = Tell; control arm = Teach (see research plan).
-New participants are assigned to Tell. An arm already stored on the record is kept.
+New participants are stratified within each CEFR band using arm counts in
+participants.csv. An arm already stored on the record is kept. Equal counts
+are a random choice.
 
 Flow: participant code (login) → questionnaire → vocabulary pretest → arm assignment.
 Post-study: game ep4 complete → portal MeARA posttest → final Google Forms.
@@ -38,13 +40,8 @@ _VALID_LOGIN_SOURCES = frozenset({"sona", "manual", "direct_app"})
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _INTERVIEW_CONTACTS_FIELDS = ["participant_code", "email", "submitted_at", "login_source"]
 
-# Stratification counters (in-memory; resets on process restart — acceptable for pilot).
-_COUNTERS: Dict[str, Dict[str, int]] = {
-    "tell": {"B1": 0, "B2": 0},
-    "teach": {"B1": 0, "B2": 0},
-}
-
 _BY_PARTICIPANT: Dict[str, Dict[str, Any]] = {}
+_ARM_ASSIGN_ATTEMPTS = 5
 
 
 def _bucket_name() -> str:
@@ -171,18 +168,27 @@ def _participant_csv_row(record: Dict[str, Any], participant_code: str) -> Dict[
     return row
 
 
-def _assign_arm_stratified(band: str) -> str:
-    """Balance B1/B2 counts between tell and teach. Not used while assignment is fixed to tell."""
-    tell_n = _COUNTERS["tell"][band]
-    teach_n = _COUNTERS["teach"][band]
+def _choose_balanced_arm(tell_n: int, teach_n: int) -> str:
+    """Pick the smaller arm in this band. A tie is a random choice."""
     if tell_n < teach_n:
-        arm = "tell"
-    elif teach_n < tell_n:
-        arm = "teach"
-    else:
-        arm = random.choice(["tell", "teach"])
-    _COUNTERS[arm][band] += 1
-    return arm
+        return "tell"
+    if teach_n < tell_n:
+        return "teach"
+    return random.choice(("tell", "teach"))
+
+
+def _band_arm_counts(rows: List[Dict[str, str]], band: str) -> Tuple[int, int]:
+    tell_n = 0
+    teach_n = 0
+    for row in rows:
+        if str(row.get("cefr_band") or "").strip().upper() != band:
+            continue
+        arm = str(row.get("arm") or "").strip().lower()
+        if arm == "tell":
+            tell_n += 1
+        elif arm == "teach":
+            teach_n += 1
+    return tell_n, teach_n
 
 
 def _gcs_env_ready() -> bool:
@@ -277,19 +283,31 @@ def _write_participants_csv(blob, fieldnames: List[str], rows: List[Dict[str, st
         )
 
 
-def _append_participants_csv(record: Dict[str, Any], participant_code: str) -> None:
-    """Append one participant row to study_onboarding/participants.csv in GCS."""
+def _append_participants_csv(
+    record: Dict[str, Any],
+    participant_code: str,
+    *,
+    band: str,
+    pinned: str,
+) -> str:
+    """Choose an arm from participants.csv and append this participant.
+
+    Counts are read from the CSV on every attempt. A concurrent append bumps
+    the object generation, the write is rejected, and the choice is made again
+    from the updated counts. An arm already stored for this code is kept.
+    """
     bucket = _gcs_bucket()
     if not bucket:
-        logger.warning("Skipping participants CSV append (no bucket)")
-        return
+        logger.warning("No participants CSV; assigning %s without stored counts", participant_code)
+        if pinned in ("tell", "teach"):
+            return pinned
+        return random.choice(("tell", "teach"))
 
     code = participant_code.upper()
     blob = bucket.blob(_PARTICIPANTS_CSV_BLOB)
-    new_row = _participant_csv_row(record, code)
     fieldnames = _participants_csv_fieldnames()
 
-    for attempt in range(3):
+    for attempt in range(_ARM_ASSIGN_ATTEMPTS):
         try:
             if blob.exists():
                 blob.reload()
@@ -299,9 +317,36 @@ def _append_participants_csv(record: Dict[str, Any], participant_code: str) -> N
                 generation = None
                 rows = []
 
-            if any(str(r.get("participant_code", "")).upper() == code for r in rows):
-                logger.info("Participant %s already in %s", code, _PARTICIPANTS_CSV_BLOB)
-                return
+            existing = next(
+                (row for row in rows if str(row.get("participant_code", "")).upper() == code),
+                None,
+            )
+            if existing:
+                stored = str(existing.get("arm") or "").strip().lower()
+                if stored in ("tell", "teach"):
+                    logger.info(
+                        "Participant %s already in %s as %s",
+                        code,
+                        _PARTICIPANTS_CSV_BLOB,
+                        stored,
+                    )
+                    return stored
+
+            if pinned in ("tell", "teach"):
+                arm = pinned
+            else:
+                tell_n, teach_n = _band_arm_counts(rows, band)
+                arm = _choose_balanced_arm(tell_n, teach_n)
+                logger.info(
+                    "Stratified assignment %s band=%s tell=%s teach=%s -> %s",
+                    code,
+                    band,
+                    tell_n,
+                    teach_n,
+                    arm,
+                )
+            record["arm"] = arm
+            new_row = _participant_csv_row(record, code)
 
             merged_fields = list(fieldnames)
             for row in rows:
@@ -311,20 +356,22 @@ def _append_participants_csv(record: Dict[str, Any], participant_code: str) -> N
 
             normalized_rows: List[Dict[str, str]] = []
             for row in rows:
+                if existing is not None and str(row.get("participant_code", "")).upper() == code:
+                    continue
                 normalized_rows.append({name: row.get(name, "") for name in merged_fields})
             normalized_rows.append({name: new_row.get(name, "") for name in merged_fields})
 
             _write_participants_csv(blob, merged_fields, normalized_rows, generation=generation)
-            logger.info("Appended participant %s to %s", code, _PARTICIPANTS_CSV_BLOB)
-            return
+            logger.info("Appended participant %s to %s as %s", code, _PARTICIPANTS_CSV_BLOB, arm)
+            return arm
         except gcp_exceptions.PreconditionFailed:
             logger.warning("Participants CSV conflict (attempt %s), retrying", attempt + 1)
             continue
         except Exception as e:
             logger.error("Failed to append participants CSV for %s: %s", code, e)
-            return
+            raise RuntimeError("Could not record arm assignment") from e
 
-    logger.error("Failed to append participants CSV for %s after retries", code)
+    raise RuntimeError("Could not record arm assignment")
 
 
 def _upsert_interview_contact_csv(record: Dict[str, Any], participant_code: str) -> None:
@@ -477,34 +524,30 @@ def submit_questionnaire(participant_code: str, answers_raw: dict) -> Tuple[str,
 
 
 def assign_arm(participant_code: str) -> str:
-    """Assign Tell after portal tests. An existing arm is returned unchanged."""
+    """Stratified Tell vs Teach assignment after portal tests.
+
+    An existing arm is returned unchanged. Otherwise the arm is chosen from
+    current B1/B2 counts in participants.csv.
+    """
     code = _normalize_code(participant_code)
     record = get_participant_study(code)
     if not record or not record.get("answers"):
         raise ValueError("Questionnaire must be completed before assignment")
 
-    existing_arm = record.get("arm")
-    if existing_arm:
-        return str(existing_arm)
+    existing_arm = str(record.get("arm") or "").strip().lower()
+    if existing_arm in ("tell", "teach"):
+        return existing_arm
 
     band = str(record.get("cefr_band") or "")
     if band not in ("B1", "B2"):
         raise ValueError("CEFR band is missing or invalid")
 
     pinned = str(record.get("pinned_arm") or "").strip().lower()
-    if pinned in ("tell", "teach"):
-        arm = pinned
-        _COUNTERS[arm][band] += 1
-    else:
-        # Stratified balancing is paused: in-memory counters were over-assigning teach.
-        arm = "tell"
-        _COUNTERS[arm][band] += 1
-    now = datetime.now(timezone.utc).isoformat()
+    record["assigned_at"] = datetime.now(timezone.utc).isoformat()
+    arm = _append_participants_csv(record, code, band=band, pinned=pinned)
     record["arm"] = arm
-    record["assigned_at"] = now
     _BY_PARTICIPANT[code] = record
     _persist_participant_record(code, record)
-    _append_participants_csv(record, code)
     return arm
 
 

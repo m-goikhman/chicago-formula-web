@@ -462,6 +462,9 @@
             if (loginInput) {
                 loginInput.value = '';
             }
+            if (await redirectToPortalIfOnboardingIncomplete()) {
+                return;
+            }
             showAppContainer();
             await startTeachApp();
         } catch (error) {
@@ -471,6 +474,35 @@
             }
         } finally {
             setLoginLoading(false);
+        }
+    }
+
+    async function redirectToPortalIfOnboardingIncomplete() {
+        if (window.sharedConfig?.isLocalhost || !TeachAuth) {
+            return false;
+        }
+        if (TeachAuth.isTestMode() || TeachAuth.isDemoMode()) {
+            return false;
+        }
+        const token = TeachAuth.getToken();
+        const code = TeachAuth.getParticipantCode();
+        if (!token || !code || !window.apiClient) {
+            return false;
+        }
+        try {
+            const { response, data } = await window.apiClient.get('/api/study/progress', { token });
+            if (!response.ok || !data || data.study_arm) {
+                return false;
+            }
+            const destination = (window.TEACH_CONFIG && window.TEACH_CONFIG.PORTAL_URL) || 'https://chicago-formula.web.app/';
+            const url = window.authHandoff?.buildHandoffUrl
+                ? window.authHandoff.buildHandoffUrl(destination, token, code)
+                : destination;
+            window.location.assign(url);
+            return true;
+        } catch (error) {
+            console.warn('[TeachApp] Could not check portal onboarding:', error);
+            return false;
         }
     }
 
@@ -544,6 +576,9 @@
 
         const restored = await TeachAuth.restoreSession();
         if (restored) {
+            if (await redirectToPortalIfOnboardingIncomplete()) {
+                return;
+            }
             if (window.authHandoff?.clearAuthResumePending) {
                 window.authHandoff.clearAuthResumePending();
             }

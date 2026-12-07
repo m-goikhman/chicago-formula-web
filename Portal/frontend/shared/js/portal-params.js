@@ -63,6 +63,14 @@
         }
     }
 
+    function clearStoredSonaId() {
+        try {
+            global.sessionStorage?.removeItem(STORAGE_SONA_ID);
+        } catch (error) {
+            console.warn('[PortalParams] Failed to clear SONA id:', error);
+        }
+    }
+
     function storePortalParams({ sonaId, episode } = {}) {
         try {
             const storage = global.sessionStorage;
@@ -88,6 +96,11 @@
             const sonaId = parseSonaIdFromSearchParams(url.searchParams);
             const episode = parseEpisodeFromSearchParams(url.searchParams);
 
+            // A SONA id is only valid for the visit that actually brought it.
+            // Otherwise a later non-SONA load in the same tab would skip code creation.
+            if (!sonaId) {
+                clearStoredSonaId();
+            }
             if (sonaId || episode) {
                 storePortalParams({ sonaId, episode });
             }
@@ -175,6 +188,7 @@
         parseEpisodeFromSearchParams,
         parseSonaIdFromSearchParams,
         getStoredSonaId,
+        clearStoredSonaId,
         getStoredEpisode,
         storePortalParams,
         consumePortalParamsFromLocation,

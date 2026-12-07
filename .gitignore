@@ -10,6 +10,7 @@
 **/.env
 **/.env.local
 *.backup
+gcs-backup/
 service-account*.json
 gcloud-key*.json
 *.json

@@ -1007,6 +1007,10 @@ input[type="email"]:focus {
     display: none;
 }
 
+#codeInUseContinueButton {
+    align-self: flex-start;
+}
+
 .mode-assigned-wrap {
     padding: 8px 0 16px;
     text-align: center;

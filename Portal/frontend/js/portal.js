@@ -192,6 +192,8 @@
 
     const CONSENT_STORAGE_KEY = 'portalConsentGiven';
     const STORAGE_STUDY_ARM = 'portalStudyArm';
+    const TAB_CODE_CONFIRMED_KEY = 'portalCodeConfirmed';
+    const OWNED_CODES_KEY = 'portalOwnedCodes';
     const STORAGE_POSTTEST_PHASE = 'portalMearaPosttest';
     const MEARA_PHASE_PRETEST = 'pretest';
     const MEARA_PHASE_POSTTEST = 'posttest';
@@ -357,6 +359,7 @@
     const loginButton = document.getElementById('loginButton');
     const loginError = document.getElementById('loginError');
     const loginStatus = document.getElementById('loginStatus');
+    const codeInUseContinueButton = document.getElementById('codeInUseContinueButton');
     const sessionCodeEl = document.getElementById('sessionCode');
     const modeStatus = document.getElementById('modeStatus');
     const switchCodeButton = document.getElementById('switchCodeButton');
@@ -400,6 +403,123 @@
             return global.portalParams.normalizeParticipantCode(code);
         }
         return String(code || '').trim().toUpperCase();
+    }
+
+    function isAcceptablePortalCode(code) {
+        const normalized = normalizeParticipantCode(code);
+        return /^[A-Z]{2}\d{4}$/.test(normalized)
+            || isSonaParticipantCode(normalized)
+            || /^(?:TEST|ROBERTA|DEMO\d*)$/.test(normalized);
+    }
+
+    function isSonaParticipantCode(code) {
+        return /^[1-9]\d{1,6}$/.test(normalizeParticipantCode(code));
+    }
+
+    function markCodeConfirmed(code) {
+        const normalized = normalizeParticipantCode(code);
+        if (!normalized) {
+            return;
+        }
+        try {
+            sessionStorage.setItem(TAB_CODE_CONFIRMED_KEY, normalized);
+        } catch (error) {
+            // ignore
+        }
+        rememberOwnedCode(normalized);
+    }
+
+    function isCodeConfirmed(code) {
+        try {
+            return sessionStorage.getItem(TAB_CODE_CONFIRMED_KEY) === normalizeParticipantCode(code);
+        } catch (error) {
+            return false;
+        }
+    }
+
+    function codeOwnedLocally(code) {
+        const normalized = normalizeParticipantCode(code);
+        if (!normalized) {
+            return false;
+        }
+        try {
+            const parsed = JSON.parse(localStorage.getItem(OWNED_CODES_KEY) || '[]');
+            return Array.isArray(parsed) && parsed.includes(normalized);
+        } catch (error) {
+            return false;
+        }
+    }
+
+    function rememberOwnedCode(code) {
+        const normalized = normalizeParticipantCode(code);
+        if (!normalized) {
+            return;
+        }
+        let list = [];
+        try {
+            const parsed = JSON.parse(localStorage.getItem(OWNED_CODES_KEY) || '[]');
+            if (Array.isArray(parsed)) {
+                list = parsed;
+            }
+        } catch (error) {
+            list = [];
+        }
+        if (list.includes(normalized)) {
+            return;
+        }
+        list.push(normalized);
+        try {
+            localStorage.setItem(OWNED_CODES_KEY, JSON.stringify(list));
+        } catch (error) {
+            // ignore
+        }
+    }
+
+    function onboardingAlreadyStarted(progress) {
+        if (!progress) {
+            return false;
+        }
+        return Boolean(
+            progress.questionnaire_done
+            || progress.meara_pretest_done
+            || progress.meara_done
+            || progress.meara_posttest_done
+            || progress.study_arm
+        );
+    }
+
+    function shouldWarnCodeInUse(progress, options = {}) {
+        if (!progress || options.acknowledgeExisting || options.loginSource === 'sona') {
+            return false;
+        }
+        if (!onboardingAlreadyStarted(progress)) {
+            return false;
+        }
+        const code = normalizeParticipantCode(localStorage.getItem('participantCode'));
+        return !codeOwnedLocally(code);
+    }
+
+    function hideCodeInUseContinue() {
+        if (codeInUseContinueButton) {
+            codeInUseContinueButton.hidden = true;
+        }
+    }
+
+    function showExistingCodeWarning() {
+        const code = normalizeParticipantCode(localStorage.getItem('participantCode'));
+        showLoginAfterConsent();
+        if (participantInput && code && !hasSonaId()) {
+            participantInput.value = code;
+        }
+        if (loginError) {
+            const template = t('codeInUse')
+                || 'The code {code} is already in use. If it is yours, continue. If this is your first time, create a different code.';
+            loginError.textContent = template.replace('{code}', code);
+            loginError.scrollIntoView({ block: 'center' });
+        }
+        if (codeInUseContinueButton) {
+            codeInUseContinueButton.hidden = false;
+        }
     }
 
     function questionnaireReminderStorageKey(code) {
@@ -821,6 +941,22 @@
             return false;
         }
 
+        if (!progress) {
+            showLoginAfterConsent();
+            if (loginError) {
+                loginError.textContent = t('loginNetworkError')
+                    || 'Could not reach the server. Please check your connection and try again later.';
+            }
+            return true;
+        }
+
+        if (shouldWarnCodeInUse(progress, options)) {
+            showExistingCodeWarning();
+            return true;
+        }
+
+        markCodeConfirmed(localStorage.getItem('participantCode'));
+
         // Participants with an assigned arm go straight to their game:
         // onboarding steps (questionnaire, vocabulary test) are for new participants only.
         if (progress && progress.study_arm) {
@@ -836,10 +972,6 @@
                     navigateTo(progress.study_arm, { episode });
                 }
             }
-            return true;
-        }
-        if (!progress) {
-            showSurveyView();
             return true;
         }
         if (!progress.questionnaire_done) {
@@ -1198,6 +1330,7 @@
 
     function showLoginDev() {
         hideAllMainSections();
+        hideCodeInUseContinue();
         if (studyCodeInstructions) {
             studyCodeInstructions.classList.add('hidden');
         }
@@ -1206,6 +1339,7 @@
 
     function showLoginAfterConsent() {
         hideAllMainSections();
+        hideCodeInUseContinue();
         const sonaId = global.portalParams?.getStoredSonaId?.();
         if (studyCodeInstructions) {
             if (sonaId) {
@@ -1213,6 +1347,10 @@
             } else {
                 studyCodeInstructions.classList.remove('hidden');
             }
+        }
+        const lead = loginView.querySelector('[data-i18n="loginLead"], [data-i18n="sonaLoginLead"]');
+        if (lead) {
+            lead.setAttribute('data-i18n', sonaId ? 'sonaLoginLead' : 'loginLead');
         }
         loginView.classList.remove('hidden');
         const lang = localStorage.getItem('portalLang') || 'en';
@@ -1462,6 +1600,7 @@
 
     function showLoginView() {
         hideAllMainSections();
+        hideCodeInUseContinue();
         if (studyCodeInstructions) {
             studyCodeInstructions.classList.add('hidden');
         }
@@ -1506,9 +1645,16 @@
         const serverArm = data && data.study_arm;
         if (serverArm) {
             storeStudyArm(serverArm);
-            if (options.navigate !== false) {
-                const episode = options.episode ?? getPortalEpisode();
+            markCodeConfirmed(participantCode);
+            const episode = options.episode ?? getPortalEpisode();
+            if (options.navigate !== false || episode) {
                 navigateTo(serverArm, { episode });
+            } else if (isStudyFlowEnabled()) {
+                showContinueView(participantCode, serverArm, {
+                    showStatus:
+                        t('sessionRestoredAssigned') ||
+                        'Session restored. Continue to your assigned activity.'
+                });
             }
             return true;
         }
@@ -1523,6 +1669,14 @@
             if (loginError) {
                 loginError.textContent = t('loginCodeMissing') || 'Please enter the participant code provided to you.';
             }
+            return false;
+        }
+        if (!isAcceptablePortalCode(normalizedCode)) {
+            if (loginError) {
+                loginError.textContent = t('codeFormatError')
+                    || 'Use two letters and four digits: the first letters of your name, the day of your birth, and the last two digits of your phone.';
+            }
+            hideCodeInUseContinue();
             return false;
         }
 
@@ -1550,7 +1704,7 @@
                 return false;
             }
 
-            return completeLoginFlow(data, normalizedCode, options);
+            return completeLoginFlow(data, normalizedCode, { ...options, loginSource });
         } catch (error) {
             console.error('[Portal] Login failed:', error);
             if (loginError) {
@@ -1590,6 +1744,17 @@
             return false;
         }
 
+        const sonaId = global.portalParams?.getStoredSonaId?.();
+        if (sonaId && normalizeParticipantCode(stored.code) !== sonaId) {
+            clearStoredSession();
+            try {
+                sessionStorage.removeItem(TAB_CODE_CONFIRMED_KEY);
+            } catch (error) {
+                // ignore
+            }
+            return false;
+        }
+
         clearMessages();
         const lang = localStorage.getItem('portalLang') || 'en';
         loginStatus.textContent =
@@ -1611,6 +1776,20 @@
             persistSession(stored.token, participantCode);
             if (!studyArm) {
                 localStorage.removeItem(STORAGE_STUDY_ARM);
+            }
+
+            if (
+                isStudyFlowEnabled()
+                && !isCodeConfirmed(participantCode)
+                && !hasSonaId()
+                && !isSonaParticipantCode(participantCode)
+            ) {
+                showLoginAfterConsent();
+                return true;
+            }
+
+            if (hasSonaId() || isSonaParticipantCode(participantCode)) {
+                markCodeConfirmed(participantCode);
             }
 
             if (holdIfQuestionnaireReminderPending(participantCode, () => {
@@ -1768,6 +1947,15 @@
         questionnaireReminderDoneBtn.addEventListener('click', handleQuestionnaireReminderDone);
     }
 
+    if (codeInUseContinueButton) {
+        codeInUseContinueButton.addEventListener('click', () => {
+            const code = normalizeParticipantCode(localStorage.getItem('participantCode'));
+            markCodeConfirmed(code);
+            hideCodeInUseContinue();
+            resumePortalProgress({ acknowledgeExisting: true, loginSource: 'manual' });
+        });
+    }
+
     loginButton.addEventListener('click', handleLogin);
 
     if (consentContinueButton) {
@@ -1801,6 +1989,14 @@
     switchCodeButton.addEventListener('click', () => {
         clearStoredSession();
         clearStudyProgress();
+        try {
+            sessionStorage.removeItem(TAB_CODE_CONFIRMED_KEY);
+        } catch (error) {
+            // ignore
+        }
+        if (global.portalParams?.clearStoredSonaId) {
+            global.portalParams.clearStoredSonaId();
+        }
         if (isStudyFlowEnabled()) {
             clearConsentGiven();
             showConsentView();

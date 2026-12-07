@@ -531,6 +531,40 @@ function ensureMainInputVisible() {
     }
 }
 
+function isPortalOnboardingExempt(code) {
+    const normalized = String(code || '').trim().toUpperCase();
+    return normalized === 'TEST' || normalized === 'ROBERTA' || normalized === 'DEMO' || /^DEMO\d+$/.test(normalized);
+}
+
+async function redirectToPortalIfOnboardingIncomplete() {
+    if (window.sharedConfig?.isLocalhost) {
+        return false;
+    }
+    if (isPortalOnboardingExempt(participantCode)) {
+        return false;
+    }
+    if (!sessionToken || !participantCode) {
+        return false;
+    }
+    try {
+        const { response, data } = await apiClient.get('/api/study/progress', { token: sessionToken });
+        if (!response.ok || !data || data.study_arm) {
+            return false;
+        }
+        const destination = typeof getPortalBaseUrl === 'function'
+            ? getPortalBaseUrl()
+            : 'https://chicago-formula.web.app/';
+        const url = window.authHandoff?.buildHandoffUrl
+            ? window.authHandoff.buildHandoffUrl(destination, sessionToken, participantCode)
+            : destination;
+        window.location.assign(url);
+        return true;
+    } catch (error) {
+        console.warn('[Tell] Could not check portal onboarding:', error);
+        return false;
+    }
+}
+
 async function login() {
     const code = document.getElementById('participantCode').value;
     const errorDiv = document.getElementById('loginError');
@@ -558,10 +592,12 @@ async function login() {
         if (response.ok) {
             sessionToken = payload.token;
             participantCode = payload.participant_code;
-            
-            // Save to localStorage for persistence
             localStorage.setItem('sessionToken', sessionToken);
             localStorage.setItem('participantCode', participantCode);
+
+            if (await redirectToPortalIfOnboardingIncomplete()) {
+                return;
+            }
             
             // Hide login, show game
             document.getElementById('loginScreen').style.display = 'none';
@@ -1347,7 +1383,11 @@ async function restoreSession() {
     try {
         sessionToken = savedToken;
         participantCode = savedCode;
-        
+
+        if (await redirectToPortalIfOnboardingIncomplete()) {
+            return true;
+        }
+
         const { response, data } = await callWithAutoReauth(() => apiClient.get('/api/game/start', {
             token: sessionToken
         }));

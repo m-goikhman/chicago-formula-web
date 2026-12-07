@@ -61,12 +61,13 @@
                 <div class="input-group">
                     <label for="participantCode" data-i18n="participantCodeLabel">Participant code</label>
                     <div class="input-row">
-                        <input type="text" id="participantCode" placeholder="Enter code (e.g., AN0842)" autocomplete="one-time-code">
+                        <input type="text" id="participantCode" placeholder="Two letters and four digits" autocomplete="off" autocapitalize="characters" spellcheck="false">
                         <button class="button primary" id="loginButton" data-i18n="unlockButton">Continue</button>
                     </div>
                 </div>
 
                 <div class="status-text error" id="loginError"></div>
+                <button type="button" class="button secondary" id="codeInUseContinueButton" data-i18n="codeInUseContinue" hidden>This is my code</button>
                 <div class="status-text" id="loginStatus"></div>
             </section>
 
